@@ -67,6 +67,7 @@ public class TaskRepository
         {
             var stored = _tasks.FirstOrDefault(t => t.Id == updated.Id);
             if (stored is null) return false;
+            var wasPaused = stored.IsPaused;
             stored.Description = updated.Description;
             stored.ScheduleType = updated.ScheduleType;
             stored.Weekdays = updated.Weekdays;
@@ -74,6 +75,10 @@ public class TaskRepository
             stored.IsMuted = updated.IsMuted;
             stored.IsPaused = updated.IsPaused;
             stored.NtfyTitle = updated.NtfyTitle;
+
+            if (wasPaused && !stored.IsPaused && !PrepareForResume(stored, DateTime.Now))
+                _tasks.Remove(stored);
+
             Persist();
             return true;
         }
@@ -93,41 +98,54 @@ public class TaskRepository
     {
         lock (_lock)
         {
-            return _tasks.Where(t => !t.IsPaused && t.NextOccurrence.HasValue && t.NextOccurrence.Value <= now).ToList();
+            // Paused one-time reminders have no next date to advance; leave them until resumed.
+            return _tasks.Where(t => t.NextOccurrence.HasValue && t.NextOccurrence.Value <= now &&
+                (!t.IsPaused || t.ScheduleType != ScheduleType.Single)).ToList();
         }
     }
 
-    // Bump past-due recurring tasks to their next future occurrence.
+    // Move recurring tasks past missed occurrences, without replaying them one by one.
     public void Advance(ScheduledTask task)
     {
+        lock (_lock)
+        {
+            var stored = _tasks.FirstOrDefault(t => t.Id == task.Id);
+            if (stored?.NextOccurrence is not { } next || next > DateTime.Now) return;
+            stored.NextOccurrence = NextOccurrenceAfter(stored, DateTime.Now);
+            Persist();
+        }
+    }
+
+    internal static bool PrepareForResume(ScheduledTask task, DateTime now)
+    {
+        if (task.NextOccurrence is not { } next || next > now) return true;
+        if (task.ScheduleType == ScheduleType.Single) return false;
+        task.NextOccurrence = NextOccurrenceAfter(task, now);
+        return true;
+    }
+
+    internal static DateTime NextOccurrenceAfter(ScheduledTask task, DateTime now)
+    {
+        var next = task.NextOccurrence!.Value;
         var increment = task.ScheduleType switch
         {
             ScheduleType.Daily => TimeSpan.FromDays(1),
             ScheduleType.Weekly => TimeSpan.FromDays(7),
             ScheduleType.Monthly => TimeSpan.FromDays(30),
-            _ => TimeSpan.Zero
+            _ => throw new InvalidOperationException("Only recurring reminders can be advanced.")
         };
 
-        lock (_lock)
+        if (task.ScheduleType == ScheduleType.Weekly && task.Weekdays is { Count: > 0 })
         {
-            var stored = _tasks.FirstOrDefault(t => t.Id == task.Id);
-            if (stored?.NextOccurrence is null) return;
-            DateTime next;
-            if (stored.ScheduleType == ScheduleType.Weekly && stored.Weekdays is { Count: > 0 })
-            {
-                // Same time of day, next calendar day that is one of the wanted weekdays.
-                next = stored.NextOccurrence.Value.Date;
-                do next = next.AddDays(1);
-                while (!stored.Weekdays.Contains(next.DayOfWeek));
-                next += stored.NextOccurrence.Value.TimeOfDay;
-            }
-            else
-            {
-                next = stored.NextOccurrence.Value + increment;
-                while (next <= DateTime.Now) next += increment;
-            }
-            stored.NextOccurrence = next;
-            Persist();
+            do next = next.Date.AddDays(1) + next.TimeOfDay;
+            while (next <= now || !task.Weekdays.Contains(next.DayOfWeek));
         }
+        else
+        {
+            do next += increment;
+            while (next <= now);
+        }
+
+        return next;
     }
 }

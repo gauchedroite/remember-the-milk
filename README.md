@@ -36,7 +36,7 @@ Errors: `400` for an empty query or a parse failure (message includes the raw LL
 
 ## Web UI
 
-`GET /` serves a small page (`index.html`) to view and manage scheduled notifications: add one by typing a natural-language query and pressing "Remind me!", pause or resume any reminder, and delete with the red X link (asks for confirmation). A paused reminder stays at its scheduled time without sending ntfy alerts or email. If its time passes while paused, it is sent immediately when resumed. Feedback comes as toasts; the list refreshes every 15 seconds. Styling is [chota](https://github.com/jenil/chota), served locally at `/chota.min.css`.
+`GET /` serves a small page (`index.html`) to view and manage scheduled notifications: add one by typing a natural-language query and pressing "Remind me!", pause or resume any reminder, and delete with the red X link (asks for confirmation). A paused reminder does not send ntfy alerts or email. When a paused recurring reminder becomes due, its date advances silently to the next future occurrence. A paused one-time reminder stays paused if its date passes and is removed without sending if it is resumed overdue. Feedback comes as toasts; the list refreshes every 15 seconds. Styling is [chota](https://github.com/jenil/chota), served locally at `/chota.min.css`.
 
 `index.html` and `chota.min.css` are read from the working directory at request time — they are not part of the publish output, so keep them next to the exe (or in the directory you run from).
 
@@ -44,7 +44,7 @@ Errors: `400` for an empty query or a parse failure (message includes the raw LL
 
 - **Parsing**: every query is sent via [OpenRouter](https://openrouter.ai) to the first model in `config.json`'s `Models` list. If it is unavailable or rate-limited, OpenRouter tries the remaining models in order. The repo uses `google/gemini-2.5-flash` first and `openai/gpt-4o-mini` as fallback. The model must return strict JSON (`description`, `schedule type`, `next occurrence`, optional ntfy title); if all models fail, the task is not added.
 - **Storage**: tasks are persisted to `%LOCALAPPDATA%\GaucheDroite\RememberTheMilk\tasks.json`, loaded at startup. `TaskRepository` writes atomically (temp file + move, with a `.bak` copy of the last good version).
-- **Scheduling**: a background loop (`Scheduler`) checks every 30 seconds and fires due, unpaused reminders — single tasks are removed once handled; recurring tasks (`Daily`, `Weekly`, `Monthly`) are rescheduled for their next occurrence. Paused reminders keep their current occurrence until resumed. Muted recurring reminders advance without sending a notification.
+- **Scheduling**: a background loop (`Scheduler`) checks every 30 seconds. It sends due, unpaused reminders — single tasks are removed once handled; recurring tasks (`Daily`, `Weekly`, `Monthly`) advance past missed occurrences to the next future one. Paused recurring reminders advance silently. An overdue paused one-time reminder stays paused until resumed, then is removed without sending. Resuming an overdue recurring reminder also skips it. Muted recurring reminders advance without sending a notification.
 - **Notification**: after ntfy accepts a reminder, `NotificationService` also submits it through classic Outlook to `EmailTo`. If Outlook is unavailable or email fails, the failure is logged; ntfy remains the primary delivery and is not repeated just because email failed.
 - **Logging**: timestamped to the console and `app.log`.
 

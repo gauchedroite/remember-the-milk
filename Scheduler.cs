@@ -25,9 +25,14 @@ public class Scheduler
                     {
                         if (task.IsPaused)
                         {
-                            Log.Info($"[scheduler] paused: {task.Description}");
+                            Log.Info($"[scheduler] paused, skipping: {task.Description}");
+                            if (task.ScheduleType != ScheduleType.Single)
+                                _repository.Advance(task);
                             continue;
                         }
+
+                        if (task.NextOccurrence is not { } next || next > DateTime.Now)
+                            continue;
 
                         if (task.IsMuted && task.ScheduleType != ScheduleType.Single)
                             Log.Info($"[scheduler] muted: {task.Description}");
@@ -45,7 +50,7 @@ public class Scheduler
                     catch (Exception ex)
                     {
                         // Task stays due; retried on the next tick.
-                        Log.Info($"[scheduler] notify failed for \"{task.Description}\": {ex.Message}");
+                        Log.Info($"[scheduler] handling failed for \"{task.Description}\": {ex.Message}");
                     }
                 }
             }

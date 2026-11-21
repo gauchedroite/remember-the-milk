@@ -46,6 +46,7 @@ const showToast = (msg, isError) => {
   toast._timer = setTimeout(() => toast.hidden = true, 8000);
 };
 function addPauseLink(actions, task) {
+  if (task.scheduleType === 'Single') return;
   const control = actions.appendChild(document.createElement('a'));
   control.className = 'pause-link';
   control.href = '#';
