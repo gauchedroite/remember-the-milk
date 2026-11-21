@@ -23,11 +23,28 @@ public class TaskRepository
     {
         Directory.CreateDirectory(Path.GetDirectoryName(FileName)!);
 
-        if (File.Exists(FileName))
+        // A corrupt tasks.json must not stop the app: fall back to the .bak copy, else start empty.
+        var loaded = TryLoad(FileName);
+        if (loaded is null)
         {
-            var loaded = JsonSerializer.Deserialize<List<ScheduledTask>>(File.ReadAllText(FileName), JsonOpts);
+            loaded = TryLoad(FileName + ".bak");
             if (loaded is not null)
-                _tasks = loaded;
+                Log.Info($"tasks.json is corrupt; loaded {FileName}.bak instead.");
+        }
+        _tasks = loaded ?? [];
+    }
+
+    internal static List<ScheduledTask>? TryLoad(string path)
+    {
+        if (!File.Exists(path)) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<List<ScheduledTask>>(File.ReadAllText(path), JsonOpts);
+        }
+        catch (Exception ex) // invalid JSON or unreadable file
+        {
+            Log.Info($"Could not load {Path.GetFileName(path)}: {ex.Message}");
+            return null;
         }
     }
 
@@ -127,24 +144,21 @@ public class TaskRepository
     internal static DateTime NextOccurrenceAfter(ScheduledTask task, DateTime now)
     {
         var next = task.NextOccurrence!.Value;
-        var increment = task.ScheduleType switch
+
+        // Step the calendar date, keep the wall-clock time: tick arithmetic would drift an hour at DST changes.
+        var days = task.ScheduleType switch
         {
-            ScheduleType.Daily => TimeSpan.FromDays(1),
-            ScheduleType.Weekly => TimeSpan.FromDays(7),
-            ScheduleType.Monthly => TimeSpan.FromDays(30),
+            ScheduleType.Daily => 1,
+            ScheduleType.Weekly => 7,
+            ScheduleType.Monthly => 30,
             _ => throw new InvalidOperationException("Only recurring reminders can be advanced.")
         };
-
-        if (task.ScheduleType == ScheduleType.Weekly && task.Weekdays is { Count: > 0 })
-        {
-            do next = next.Date.AddDays(1) + next.TimeOfDay;
-            while (next <= now || !task.Weekdays.Contains(next.DayOfWeek));
-        }
-        else
-        {
-            do next += increment;
-            while (next <= now);
-        }
+        var timeOfDay = new TimeOnly(next.TimeOfDay.Ticks);
+        var weekdays = task.ScheduleType == ScheduleType.Weekly ? task.Weekdays : null;
+        // A weekday list can never be reached by stepping a whole week: walk day by day instead.
+        var step = weekdays is { Count: > 0 } ? 1 : days;
+        do next = DateOnly.FromDateTime(next).AddDays(step).ToDateTime(timeOfDay);
+        while (next <= now || weekdays is { Count: > 0 } && !weekdays.Contains(next.DayOfWeek));
 
         return next;
     }
