@@ -1,6 +1,8 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace RememberTheMilk;
 
@@ -26,7 +28,8 @@ public class TaskParser
         - "NextOccurrence" uses the current local time: {NOW}.
         - If a date is given but no time of day, use 09:00:00.
         - If no date or time can be determined from the request at all, set "NextOccurrence" to null. Do not guess a date.
-        - "ScheduleType" must be exactly one of: Single, Daily, Weekly, Monthly (capitalized). Use "Single" for one-off events ("tomorrow at 2", "next week", "in 30 minutes"), "Daily"/"Weekly"/"Monthly" for recurring ("every day", "every monday", "monthly").
+        - "ScheduleType" must be exactly one of: Single, Daily, Weekly, Monthly (capitalized). Use "Single" for one-off events ("tomorrow at 2", "next week", "in 30 minutes", "lundi à 6h30"), "Daily"/"Weekly"/"Monthly" for recurring ("every day", "every monday", "monthly").
+        - For a one-off request with a weekday (including French names such as lundi), set the date to its next occurrence. Use today only if it is that weekday and the requested time has not passed; otherwise use next week. Do not ignore the weekday or treat it as today by default.
         - "Weekdays": set only for Weekly tasks with specific days, e.g. "every monday and thursday" -> ["Monday", "Thursday"]. "weekdays"/"every weekday" -> ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]. "weekends" -> ["Saturday", "Sunday"]. Otherwise null.
         """;
 
@@ -70,6 +73,11 @@ public class TaskParser
             throw new HttpRequestException($"OpenRouter returned {(int)response.StatusCode}: {body}");
 
         using var doc = JsonDocument.Parse(body);
+        var modelUsed = doc.RootElement.TryGetProperty("model", out var modelElement) && modelElement.ValueKind == JsonValueKind.String
+            ? modelElement.GetString()!
+            : "unknown";
+        Log.Info($"OpenRouter model used: {modelUsed}");
+
         var content = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString()
             ?? throw new InvalidOperationException("Empty LLM response.");
 
@@ -97,7 +105,27 @@ public class TaskParser
         if (task is null)
             throw new InvalidOperationException($"LLM returned null task: {content}");
 
+        ApplyOneOffWeekday(task, query, now);
         task.RawQuery = query;
         return task;
+    }
+
+    private static void ApplyOneOffWeekday(ScheduledTask task, string query, DateTime now)
+    {
+        if (task.ScheduleType != ScheduleType.Single || task.NextOccurrence is not { } proposed)
+            return;
+
+        var french = CultureInfo.GetCultureInfo("fr-FR").DateTimeFormat;
+        foreach (var day in Enum.GetValues<DayOfWeek>())
+        {
+            var frenchName = french.GetDayName(day);
+            if (!Regex.IsMatch(query, $@"\b(?:{day}|{Regex.Escape(frenchName)})\b", RegexOptions.IgnoreCase))
+                continue;
+
+            var daysAhead = ((int)day - (int)now.DayOfWeek + 7) % 7;
+            var next = now.Date.AddDays(daysAhead).Add(proposed.TimeOfDay);
+            task.NextOccurrence = next <= now ? next.AddDays(7) : next;
+            return;
+        }
     }
 }
